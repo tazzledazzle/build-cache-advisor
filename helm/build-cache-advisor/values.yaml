@@ -1,0 +1,105 @@
+# helm/build-cache-advisor/values.yaml
+# Single source of truth for all service configuration.
+
+global:
+  imageRegistry: ""           # e.g. "ghcr.io/yourorg/"
+  imageTag: "latest"
+  namespace: build-advisor
+
+  # Kafka (bitnami/kafka subchart or external)
+  kafka:
+    bootstrapServers: "kafka.infra.svc.cluster.local:9092"
+    topics:
+      buildScans: "build-scans"
+
+  # PostgreSQL (bitnami/postgresql subchart or external)
+  postgres:
+    host: "postgres.infra.svc.cluster.local"
+    port: 5432
+    database: "buildadvisor"
+    existingSecret: "postgres-credentials"   # keys: username, password
+
+  observability:
+    otlpEndpoint: "http://otel-collector.monitoring.svc.cluster.local:4317"
+    enabled: true
+
+# ── ingest-service ────────────────────────────────────────────────────────────
+ingestService:
+  enabled: true
+  image:
+    repository: "build-cache-advisor/ingest-service"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: { cpu: "200m", memory: "256Mi" }
+    limits:   { cpu: "500m", memory: "512Mi" }
+  env:
+    DEVELOCITY_HOST: ""          # Set via --set or external secret
+    POLL_INTERVAL_MS: "30000"
+    MAX_BUILDS_PER_POLL: "100"
+  existingSecret: "develocity-credentials"  # key: token
+  service:
+    port: 8080
+
+# ── analysis-engine ───────────────────────────────────────────────────────────
+analysisEngine:
+  enabled: true
+  image:
+    repository: "build-cache-advisor/analysis-engine"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: { cpu: "300m", memory: "384Mi" }
+    limits:   { cpu: "1000m", memory: "768Mi" }
+  env:
+    WINDOW_DAYS: "7"
+    KAFKA_GROUP_ID: "analysis-engine"
+  service:
+    port: 8081
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+
+# ── recommendation-service ────────────────────────────────────────────────────
+recommendationService:
+  enabled: true
+  image:
+    repository: "build-cache-advisor/recommendation-service"
+    pullPolicy: IfNotPresent
+  replicas: 1                   # LangGraph agent — stateful, single worker
+  resources:
+    requests: { cpu: "500m", memory: "512Mi" }
+    limits:   { cpu: "1500m", memory: "1Gi" }
+  env:
+    HUMAN_REVIEW_MODE: "false"
+    GITHUB_REPO: ""
+  existingSecret: "llm-credentials"    # keys: anthropicApiKey, githubToken
+  service:
+    port: 8082
+  # CronJob: run agent every 6 hours
+  cronJob:
+    enabled: true
+    schedule: "0 */6 * * *"
+
+# ── dashboard-bff ─────────────────────────────────────────────────────────────
+dashboardBff:
+  enabled: true
+  image:
+    repository: "build-cache-advisor/dashboard-bff"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: { cpu: "200m", memory: "256Mi" }
+    limits:   { cpu: "500m", memory: "512Mi" }
+  service:
+    port: 8083
+    type: ClusterIP
+  ingress:
+    enabled: true
+    className: "nginx"
+    host: "build-advisor.internal"
+    tls:
+      enabled: false
+      secretName: "build-advisor-tls"

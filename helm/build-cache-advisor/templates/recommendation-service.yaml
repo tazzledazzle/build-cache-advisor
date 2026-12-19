@@ -1,0 +1,91 @@
+{{- if .Values.recommendationService.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommendation-service
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: recommendation-service
+    app.kubernetes.io/part-of: build-cache-advisor
+spec:
+  replicas: {{ .Values.recommendationService.replicas }}
+  strategy:
+    type: Recreate    # LangGraph agent is stateful — avoid split-brain
+  selector:
+    matchLabels:
+      app: recommendation-service
+  template:
+    metadata:
+      labels:
+        app: recommendation-service
+    spec:
+      serviceAccountName: build-advisor
+      containers:
+        - name: recommendation-service
+          image: "{{ .Values.global.imageRegistry }}{{ .Values.recommendationService.image.repository }}:{{ .Values.global.imageTag }}"
+          imagePullPolicy: {{ .Values.recommendationService.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.recommendationService.service.port }}
+          env:
+            - name: ANALYSIS_ENGINE_URL
+              value: "http://analysis-engine:{{ .Values.analysisEngine.service.port }}"
+            - name: HUMAN_REVIEW_MODE
+              value: {{ .Values.recommendationService.env.HUMAN_REVIEW_MODE | quote }}
+            - name: GITHUB_REPO
+              value: {{ .Values.recommendationService.env.GITHUB_REPO | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.global.observability.otlpEndpoint | quote }}
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.recommendationService.existingSecret }}
+                  key: anthropicApiKey
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.recommendationService.existingSecret }}
+                  key: githubToken
+                  optional: true
+          livenessProbe:
+            httpGet: { path: /health, port: {{ .Values.recommendationService.service.port }} }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources: {{- toYaml .Values.recommendationService.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recommendation-service
+  namespace: {{ .Values.global.namespace }}
+spec:
+  selector:
+    app: recommendation-service
+  ports:
+    - port: {{ .Values.recommendationService.service.port }}
+      targetPort: {{ .Values.recommendationService.service.port }}
+---
+{{- if .Values.recommendationService.cronJob.enabled }}
+# CronJob kicks the agent every 6 hours via HTTP POST to /run
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: recommendation-agent-trigger
+  namespace: {{ .Values.global.namespace }}
+spec:
+  schedule: {{ .Values.recommendationService.cronJob.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: trigger
+              image: curlimages/curl:8.7.1
+              command:
+                - curl
+                - -X
+                - POST
+                - "http://recommendation-service:{{ .Values.recommendationService.service.port }}/run"
+{{- end }}
+{{- end }}

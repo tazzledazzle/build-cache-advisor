@@ -1,0 +1,16 @@
+apiVersion: v2
+name: build-cache-advisor
+description: Build Cache Efficiency Advisor — Bazel/Gradle cache miss analysis
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - bazel
+  - gradle
+  - develocity
+  - build-cache
+  - developer-experience
+home: https://github.com/yourorg/build-cache-advisor
+maintainers:
+  - name: Terence Schumacher
+    email: terenceschumacher@gmail.com

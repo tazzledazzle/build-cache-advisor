@@ -1,0 +1,101 @@
+{{- if .Values.analysisEngine.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analysis-engine
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: analysis-engine
+    app.kubernetes.io/part-of: build-cache-advisor
+spec:
+  replicas: {{ .Values.analysisEngine.replicas }}
+  selector:
+    matchLabels:
+      app: analysis-engine
+  template:
+    metadata:
+      labels:
+        app: analysis-engine
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.analysisEngine.service.port }}"
+    spec:
+      serviceAccountName: build-advisor
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z {{ .Values.global.kafka.bootstrapServers | replace ":9092" "" }} 9092; do sleep 2; done']
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z {{ .Values.global.postgres.host }} {{ .Values.global.postgres.port }}; do sleep 2; done']
+      containers:
+        - name: analysis-engine
+          image: "{{ .Values.global.imageRegistry }}{{ .Values.analysisEngine.image.repository }}:{{ .Values.global.imageTag }}"
+          imagePullPolicy: {{ .Values.analysisEngine.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.analysisEngine.service.port }}
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ .Values.global.kafka.bootstrapServers | quote }}
+            - name: KAFKA_GROUP_ID
+              value: {{ .Values.analysisEngine.env.KAFKA_GROUP_ID | quote }}
+            - name: WINDOW_DAYS
+              value: {{ .Values.analysisEngine.env.WINDOW_DAYS | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.global.observability.otlpEndpoint | quote }}
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.postgres.existingSecret }}
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.postgres.existingSecret }}
+                  key: password
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ .Values.global.postgres.host }}:{{ .Values.global.postgres.port }}/{{ .Values.global.postgres.database }}"
+          livenessProbe:
+            httpGet: { path: /health, port: {{ .Values.analysisEngine.service.port }} }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /health, port: {{ .Values.analysisEngine.service.port }} }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources: {{- toYaml .Values.analysisEngine.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analysis-engine
+  namespace: {{ .Values.global.namespace }}
+spec:
+  selector:
+    app: analysis-engine
+  ports:
+    - port: {{ .Values.analysisEngine.service.port }}
+      targetPort: {{ .Values.analysisEngine.service.port }}
+---
+{{- if .Values.analysisEngine.hpa.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: analysis-engine-hpa
+  namespace: {{ .Values.global.namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: analysis-engine
+  minReplicas: {{ .Values.analysisEngine.hpa.minReplicas }}
+  maxReplicas: {{ .Values.analysisEngine.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.analysisEngine.hpa.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,104 @@
+version: "3.9"
+
+# Local dev topology — mirrors the cluster exactly.
+# All inter-service hostnames match Kubernetes Service names.
+
+services:
+  # ── Infrastructure ──────────────────────────────────────────────────────────
+  kafka:
+    image: bitnami/kafka:3.7
+    environment:
+      - KAFKA_CFG_NODE_ID=1
+      - KAFKA_CFG_PROCESS_ROLES=broker,controller
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka-data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD", "kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 10s
+      retries: 10
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: buildadvisor
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  # ── Application Services ─────────────────────────────────────────────────────
+  ingest-service:
+    build:
+      context: ./services/ingest-service
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DEVELOCITY_HOST: ${DEVELOCITY_HOST:-https://your-develocity-host}
+      DEVELOCITY_TOKEN: ${DEVELOCITY_TOKEN:-dev-token}
+      POLL_INTERVAL_MS: "30000"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  analysis-engine:
+    build:
+      context: ./services/analysis-engine
+    ports:
+      - "8081:8081"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/buildadvisor
+      WINDOW_DAYS: "7"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  recommendation-service:
+    build:
+      context: ./services/recommendation-service
+    ports:
+      - "8082:8082"
+    environment:
+      ANALYSIS_ENGINE_URL: http://analysis-engine:8081
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      HUMAN_REVIEW_MODE: "false"
+    depends_on:
+      - analysis-engine
+    restart: unless-stopped
+
+  dashboard-bff:
+    build:
+      context: ./services/dashboard-bff
+    ports:
+      - "8083:8083"
+    environment:
+      ANALYSIS_ENGINE_URL: http://analysis-engine:8081
+      RECOMMENDATION_SERVICE_URL: http://recommendation-service:8082
+    depends_on:
+      - analysis-engine
+      - recommendation-service
+    restart: unless-stopped
+
+volumes:
+  kafka-data:
+  pg-data:
